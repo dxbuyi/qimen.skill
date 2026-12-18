@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from math import sin, cos, radians, floor
 from lunar_python import Solar
 
-ENGINE_VERSION = "1.1.0"
+ENGINE_VERSION = "1.1.1"
 ENGINE_SCHOOL = "時家轉盤奇門（拆補法）"
 DEFAULT_TZ = timezone(timedelta(hours=8))  # UTC+8
 DEFAULT_LONGITUDE = 121.5  # 台北經度，供真太陽時修正
@@ -248,13 +248,9 @@ DOOR_WUXING = {"休門": "水", "生門": "土", "傷門": "木", "杜門": "木
 GONG_BRANCHES = {1: ["子"], 2: ["未", "申"], 3: ["卯"], 4: ["辰", "巳"],
                  5: [], 6: ["戌", "亥"], 7: ["酉"], 8: ["丑", "寅"], 9: ["午"]}
 
-# 地支三刑（子卯互刑、寅巳申、丑戌未、辰午酉亥自刑）
-BRANCH_XING = {
-    "子": ["卯"], "卯": ["子"],
-    "寅": ["巳", "申"], "巳": ["寅", "申"], "申": ["寅", "巳"],
-    "丑": ["戌", "未"], "戌": ["丑", "未"], "未": ["丑", "戌"],
-    "辰": ["辰"], "午": ["午"], "酉": ["酉"], "亥": ["亥"],
-}
+# 六儀擊刑固定宮（甲子戊擊震三、甲戌己擊坤二、甲申庚擊艮八、
+# 甲午辛擊離九、甲辰壬擊巽四、甲寅癸擊巽四）
+LIUYI_JIXING = {"戊": 3, "己": 2, "庚": 8, "辛": 9, "壬": 4, "癸": 4}
 
 # 地支藏干
 BRANCH_HIDDEN = {
@@ -315,8 +311,6 @@ def analyze_geju(result: dict) -> dict:
     gz = result["輸入"]["四柱"]
     day_gan, time_gan = gz["日柱"][0], gz["時柱"][0]
     time_ganzhi = gz["時柱"]
-    xun_name = result["時旬首"]
-    xun_branch = xun_name[1]
     hidden_yi = result["隱儀"]
     board_patterns = []
 
@@ -362,15 +356,28 @@ def analyze_geju(result: dict) -> dict:
         board_patterns.append({"名稱": "時干入墓", "性質": "兇",
                                "細節": f"{time_ganzhi}時（僅見《奇門遁甲統宗》）"})
 
+    # ---- 暗干（飛干法：值使門落宮起時干，陽遁順洛書宮序、陰遁逆宮序布九干；甲遁入旬首隱儀）----
+    is_yang_dun = result["節氣"]["陰陽遁"] == "陽遁"
+    eff_shi_gan = hidden_yi if time_gan == "甲" else time_gan
+    zhi_shi_palace = result["值使"]["最終落宮"]
+    start_idx = QILIU_ORDER.index(eff_shi_gan)
+    fei_gan = {}
+    for k in range(9):
+        if is_yang_dun:
+            g = (zhi_shi_palace - 1 + k) % 9 + 1
+        else:
+            g = (zhi_shi_palace - 1 - k) % 9 + 1
+        fei_gan[g] = QILIU_ORDER[(start_idx + k) % 9]
+
     # ---- 逐宮：門迫／門受制／擊刑／入墓／三奇配吉門／十干克應／暗干 ----
     palace_geju = {}
     for g in "123456789":
         p = palaces[g]
         gong = int(g)
         items = []
-        hidden_stems = []
+        branch_hidden = []
         for b in GONG_BRANCHES[gong]:
-            hidden_stems.extend(BRANCH_HIDDEN[b])
+            branch_hidden.extend(BRANCH_HIDDEN[b])
         door = p["八門"]
         if gong != 5 and door and door in DOOR_WUXING:
             dw, gw = DOOR_WUXING[door], GONG_WUXING[gong]
@@ -381,19 +388,16 @@ def analyze_geju(result: dict) -> dict:
                 nature = "兇" if door in ("開門", "休門", "生門") else "中"
                 items.append({"名稱": "門受制", "性質": nature,
                              "細節": f"{door}({dw})受{p['宮名']}({gw})克"})
-        # 六甲擊刑：旬首隱儀所落宮之地支刑旬首支
-        if gong != 5 and hidden_yi in p["天盤干"]:
-            punished = [b for b in GONG_BRANCHES[gong]
-                        if xun_branch in BRANCH_XING.get(b, [])
-                        or b in BRANCH_XING.get(xun_branch, [])]
-            if punished:
+        # 六儀擊刑：逐宮檢查天盤六儀是否落其固定擊刑宮
+        for ts in p["天盤干"]:
+            if LIUYI_JIXING.get(ts) == gong:
                 items.append({"名稱": "擊刑", "性質": "兇",
-                             "細節": f"{xun_name}({xun_branch})落{p['宮名']}，地支{'、'.join(punished)}成刑"})
-        # 天盤干入墓宮
+                             "細節": f"天盤{ts}落{p['宮名']}（六儀擊刑固定宮）"})
+        # 天盤干入五行墓庫宮
         for ts in p["天盤干"]:
             if STEM_TOMB_GONG.get(ts) == gong:
-                items.append({"名稱": "入墓", "性質": "兇",
-                             "細節": f"天盤{ts}落{p['宮名']}墓庫"})
+                items.append({"名稱": "天盤干入墓", "性質": "兇",
+                             "細節": f"天盤{ts}落{p['宮名']}（五行墓庫）"})
         # 三奇配吉門
         if gong != 5:
             for ts in p["天盤干"]:
@@ -418,7 +422,8 @@ def analyze_geju(result: dict) -> dict:
                 rel = "比和"
             keju.append({"天盤": ts, "地盤": di, "格名": name,
                          "性質": GEJU_NATURE.get(name, ""), "五行關係": rel})
-        palace_geju[g] = {"暗干": hidden_stems, "格局": items, "十干克應": keju}
+        palace_geju[g] = {"暗干": fei_gan.get(gong, ""), "宮藏干": branch_hidden,
+                          "格局": items, "十干克應": keju}
 
     return {"全盤": board_patterns, "逐宮": palace_geju}
 
@@ -672,19 +677,21 @@ def paipan(year: int, month: int, day: int,
             "空亡": gong in kong_gong
         }
 
-    # ---- 格局判斷（暗干、門迫、擊刑、入墓、克應、伏反吟等）----
+    # ---- 格局判斷（暗干飛干、門迫、擊刑、入墓、克應、伏反吟等）----
     geju = analyze_geju(result)
     for g in "123456789":
         result["九宮"][g]["暗干"] = geju["逐宮"][g]["暗干"]
+        result["九宮"][g]["宮藏干"] = geju["逐宮"][g]["宮藏干"]
         result["九宮"][g]["本宮格局"] = geju["逐宮"][g]["格局"]
         result["九宮"][g]["十干克應"] = geju["逐宮"][g]["十干克應"]
     result["格局"] = {"全盤": geju["全盤"],
+                     "暗干流派": "飛干法：值使門落宮起時干，陽遁順洛書宮序、陰遁逆宮序布九干（另派《旨歸》飛盤輪轉法未採）",
                      "門迫宮": [g for g in "123456789"
                                if any(i["名稱"] == "門迫" for i in geju["逐宮"][g]["格局"])],
                      "擊刑宮": [g for g in "123456789"
                                if any(i["名稱"] == "擊刑" for i in geju["逐宮"][g]["格局"])],
                      "入墓宮": [g for g in "123456789"
-                               if any(i["名稱"] == "入墓" for i in geju["逐宮"][g]["格局"])]}
+                               if any(i["名稱"] == "天盤干入墓" for i in geju["逐宮"][g]["格局"])]}
 
     return result
 
