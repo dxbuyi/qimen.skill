@@ -21,7 +21,10 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qimen_spec_reference import paipan
 
-TOKEN = open(os.path.expanduser('~/.horosa-skill/mcp-token')).read().strip()
+try:
+    TOKEN = open(os.path.expanduser('~/.horosa-skill/mcp-token')).read().strip()
+except FileNotFoundError:
+    TOKEN = None  # CI 環境無 token：main() 會以 exit 2 明確 SKIP（不計通過）
 URL = 'http://127.0.0.1:8765/mcp'
 
 # Horosa 顯示網格位置 -> 洛書宮號（row-major: 4 9 2 / 3 5 7 / 8 1 6）
@@ -233,6 +236,9 @@ def compare_one(sid, dt):
 
 
 def main():
+    if TOKEN is None:
+        print('SKIP: 無 Horosa MCP token（CI 環境），未進行交叉驗證（不計入通過數）')
+        sys.exit(2)
     try:
         sid = init_session()
     except Exception as e:
