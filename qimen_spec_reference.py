@@ -20,7 +20,7 @@ QILIU_ORDER = ["戊", "己", "庚", "辛", "壬", "癸", "丁", "丙", "乙"]
 RING_CLOCKWISE = [1, 8, 3, 4, 9, 2, 7, 6]  # 順時針宮數，跳過中5
 
 BASE_STAR = {
-    "1": "天蓬", "2": "天芮", "3": "天衝", "4": "天輔", "5": "天禱",
+    "1": "天蓬", "2": "天芮", "3": "天衝", "4": "天輔", "5": "天禽",
     "6": "天心", "7": "天柱", "8": "天任", "9": "天英"
 }
 
@@ -62,8 +62,8 @@ YANG_DUN_TERMS = {
     "春分", "清明", "穀雨", "立夏", "小滿", "芒種"
 }
 
-# 地支對應宮位
-DIZHI_GONG = {"子": 1, "丑": 8, "寅": 3, "卯": 4, "辰": 4, "巳": 4,
+# 地支對應宮位（寅艮八宮、卯震三宮）
+DIZHI_GONG = {"子": 1, "丑": 8, "寅": 8, "卯": 3, "辰": 4, "巳": 4,
               "午": 9, "未": 2, "申": 2, "酉": 7, "戌": 6, "亥": 6}
 
 # 驛馬
@@ -94,10 +94,12 @@ def solar_to_datetime(solar) -> datetime:
 
 
 def get_current_solar_term(dt: datetime, jq_table: dict) -> str:
-    """取得 dt 所處的最近已交接節氣名稱"""
+    """取得 dt 所處的最近已交接節氣名稱（僅用中文名，避免 jq_table 重複鍵）"""
     current_name = None
     current_time = None
     for name, solar in jq_table.items():
+        if name not in SOLAR_TERM_JU:
+            continue
         t = solar_to_datetime(solar)
         if dt >= t:
             if current_time is None or t > current_time:
@@ -155,8 +157,8 @@ def paipan(year: int, month: int, day: int,
     earth_stem_to_palace = {v: k for k, v in earth_plate.items()}
 
     # ---- Step 4：定旬首、值符星、值使門 ----
-    # 旬首（使用 lunar_python 內建，避免手動計算錯誤）
-    xun_name = lunar.getDayXun()  # 如 "甲子"
+    # 旬首（時家奇門用時柱旬首，避免日柱誤導值符／值使）
+    xun_name = lunar.getTimeXun()  # 如 "甲午"
     xun_stem_hidden = LIUJIA_XUN[xun_name][0]  # 隱儀
     xun_zhi = xun_name[1]  # 旬首地支
     xun_zhi_idx = BRANCHES.index(xun_zhi)
@@ -166,7 +168,7 @@ def paipan(year: int, month: int, day: int,
 
     # 值符星
     if origin_palace == 5:
-        zhi_fu_star = "天禱"
+        zhi_fu_star = "天禽"
     else:
         zhi_fu_star = BASE_STAR[str(origin_palace)]
 
@@ -204,13 +206,9 @@ def paipan(year: int, month: int, day: int,
         new_p = ring[(k + star_shift) % 8]
         heaven_stars[new_p].append(BASE_STAR[str(old_p)])
         heaven_stems[new_p].append(earth_plate[old_p])
-        # 中五宮綁定：若 old_p == 2 (坤宮，原天芮)，把天禱與 earth_plate[5] 附加到 new_p
-        if old_p == 2:
-            heaven_stars[new_p].append("天禱")
-            heaven_stems[new_p].append(earth_plate.get(5, ""))
 
-    # 中五宮本身
-    heaven_stars[5] = ["天禱"]
+    # 中五宮本身（天禽寄坤二宮，不重複出現在外宮）
+    heaven_stars[5] = ["天禽"]
     heaven_stems[5] = [earth_plate.get(5, "")]
 
     # ---- Step 6：飛轉八門 ----
@@ -244,8 +242,9 @@ def paipan(year: int, month: int, day: int,
         gods[p] = GODS[k]
 
     # ---- 輔助：空亡、驛馬 ----
-    day_xun_kong = lunar.getDayXunKong()  # 如 "戌亥"
-    kong_zhi = list(day_xun_kong) if day_xun_kong else []
+    # 時家奇門用時柱旬空
+    time_xun_kong = lunar.getTimeXunKong()  # 如 "辰巳"
+    kong_zhi = list(time_xun_kong) if time_xun_kong else []
     kong_gong = [DIZHI_GONG[z] for z in kong_zhi if z in DIZHI_GONG]
 
     yima_zhi = YIMA_MAP.get(time_zhi, "")
@@ -298,7 +297,7 @@ def paipan(year: int, month: int, day: int,
                 "八門": doors.get(gong, ""),
                 "八神": gods.get(gong, ""),
                 "空亡": gong in kong_gong,
-                "備註": "天禱寄坤二宮"
+                "備註": "天禽寄坤二宮"
             }
             continue
         result["九宫"][str(gong)] = {
