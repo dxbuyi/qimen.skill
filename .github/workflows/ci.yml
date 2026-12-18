@@ -1,0 +1,38 @@
+name: Qimen Engine CI
+
+on:
+  push:
+    paths:
+      - '**.py'
+      - 'SKILL.md'
+      - '.github/workflows/ci.yml'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Structure tests (expect 1624/1624)
+        run: python3 test_qimen.py
+      - name: Geju unit tests (expect 98/98)
+        run: python3 test_geju.py
+      - name: Yongshen analysis tests (expect 90+/90+)
+        run: python3 test_yongshen.py
+      - name: Timing selection tests (expect 25/25)
+        run: python3 test_timing.py
+      - name: Horosa crosscheck (exit 2 = unreachable, explicitly skipped; exit 1 = real diff, fails CI)
+        run: |
+          code=0
+          python3 horosa_crosscheck.py 20 || code=$?
+          if [ $code -eq 2 ]; then
+            echo "::notice::Horosa unreachable - SKIPPED, not counted as pass"
+            exit 0
+          fi
+          exit $code
