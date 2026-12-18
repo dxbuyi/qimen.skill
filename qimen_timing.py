@@ -10,12 +10,16 @@ import argparse
 import json
 import sys
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from lunar_python import Solar
 
 from qimen_spec_reference import (
     paipan, analyze_yongshen, get_stem_strength, LIUYI_JIXING,
+    solar_to_datetime,
 )
 
-TIMING_VERSION = "1.3.1"
+TIMING_VERSION = "1.3.2"
 
 SHICHEN_MID = {"子": 0, "丑": 2, "寅": 4, "卯": 6, "辰": 8, "巳": 10,
                "午": 12, "未": 14, "申": 16, "酉": 18, "戌": 20, "亥": 22}
@@ -260,15 +264,62 @@ def select_timing(date_from: str, date_to: str, purpose: str,
 
 
 def _board_sig(ev: dict) -> tuple:
+    """v1.3.2：局簽名含節氣與月柱，捕捉短窗內交節／交月變化。"""
     b = ev["_board"]
-    return (b["輸入"]["四柱"]["日柱"], b["輸入"]["四柱"]["時柱"],
-            b["局數"], b["節氣"]["陰陽遁"])
+    return (b["輸入"]["四柱"]["月柱"], b["輸入"]["四柱"]["日柱"],
+            b["輸入"]["四柱"]["時柱"], b["局數"], b["節氣"]["陰陽遁"],
+            b["節氣"]["名稱"])
+
+
+def _to_engine_dt(dt_local: datetime, timezone: str) -> datetime:
+    """v1.3.2：時區真正參與轉換——輸入時刻屬 timezone，轉為引擎 UTC+8 基準。"""
+    if timezone == "Asia/Taipei":
+        return dt_local
+    aware = dt_local.replace(tzinfo=ZoneInfo(timezone))
+    return aware.astimezone(ZoneInfo("Asia/Taipei")).replace(tzinfo=None)
 
 
 def _window_available(cur: datetime, end: datetime, available_hours: list) -> bool:
-    """v1.3.1修正4：整段時間須完整落在某個可用區間內，非只查起點。"""
-    return any(cur.hour >= hs and (end.hour, end.minute) <= (he, 0)
-               for hs, he in available_hours)
+    """v1.3.2：整段判定＋跨午夜支援（[22,2]＝22:00～翌日02:00）。
+    None＝未限定（全天可用）；空陣列＝未指定，報錯不視為全天。"""
+    if available_hours is None:
+        return True
+    if len(available_hours) == 0:
+        raise ValueError("available_hours 空陣列不等於全天可用；未限定請傳 None")
+    s = cur.hour * 60 + cur.minute
+    e = s + int((end - cur).total_seconds() // 60)
+    for hs, he in available_hours:
+        lo = hs * 60
+        hi = he * 60 if he > hs else 1440 + he * 60
+        if lo <= s and e <= hi:
+            return True
+        if he < hs and s < hs and e <= he * 60:
+            return True  # 跨午夜區間的午夜後尾段
+    return False
+
+
+def _next_shichen_bound(t: datetime) -> datetime:
+    """下一時辰起始界：奇數整點（子時另含 23:00，同為奇數）。"""
+    nt = t.replace(minute=0, second=0, microsecond=0)
+    if nt <= t:
+        nt += timedelta(hours=1)
+    while nt.hour % 2 == 0:
+        nt += timedelta(hours=1)
+    return nt
+
+
+def _jieqi_moments(t0: datetime, t1: datetime) -> list:
+    """窗內全部交節精確時刻（含交月節，節氣表逐筆過濾）。"""
+    solar = Solar.fromYmdHms(t1.year, t1.month, t1.day, t1.hour, t1.minute, 0)
+    out = []
+    for jq in solar.getLunar().getJieQiTable().values():
+        try:
+            dt = solar_to_datetime(jq)  # 保留秒級精確時刻，截分鐘會落到界前漏判
+        except Exception:
+            continue
+        if t0 < dt <= t1:
+            out.append(dt)
+    return sorted(set(out))
 
 
 def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
@@ -276,16 +327,17 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
                          longitude: float = 121.5, time_mode: str = "clock",
                          subject_birth_day: str = None, natal_year: str = None,
                          available_hours: list = None) -> dict:
-    """v1.3.1 長時間任務時段比較：
-    修正1＝時段依局變更邊界（時辰／午夜／交節／真太陽時界）切段，逐段實際排盤評估；
-    修正4＝可用時間須整段涵蓋；修正6＝duration 驗證。
-    超出可用時間的窗從可執行推薦移除，另列「超出可用時間」。"""
+    """v1.3.2 長時間任務時段比較：
+    ①精確邊界切割——時辰界（奇數整點）＋窗內全部交節精確時刻逐點排盤評估，
+      局簽名含月柱與節氣；②可用時間整段判定＋跨午夜；③時區真正參與轉換；
+    ④半開區間 [start, end)——終點以 end−1 分鐘評估，工作已結束不被下一時辰格局誤降；
+    ⑤duration 驗證。超出可用時間的窗移出可執行推薦，另列清單。"""
     if not isinstance(duration_minutes, int) or duration_minutes <= 0:
         raise ValueError("duration_minutes 必須為正整數分鐘")
     if duration_minutes > 24 * 60:
         raise ValueError("duration_minutes 上限 1440")
-    t0 = datetime.strptime(start_datetime, "%Y-%m-%d %H:%M")
-    t1 = datetime.strptime(end_datetime, "%Y-%m-%d %H:%M")
+    t0 = _to_engine_dt(datetime.strptime(start_datetime, "%Y-%m-%d %H:%M"), timezone)
+    t1 = _to_engine_dt(datetime.strptime(end_datetime, "%Y-%m-%d %H:%M"), timezone)
     if t1 <= t0:
         raise ValueError("end 必須晚於 start")
     subject = subject_birth_day
@@ -295,24 +347,39 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
         end = cur + timedelta(minutes=duration_minutes)
         ev = evaluate_moment(cur, purpose, subject=subject, natal=natal_year,
                              time_mode=time_mode, longitude=longitude)
-        span = _shichen_span(cur, end)
+        span = _shichen_span(cur, end - timedelta(minutes=1))
         feasible = 0
-        if available_hours:
+        if available_hours is not None:
             feasible = 0 if _window_available(cur, end, available_hours) else 1
-        # 修正1：逐段巡邏，局簽名（日柱＋時柱＋局數＋陰陽遁）一變即實際排盤評估
-        seg_evals, t = [], cur + timedelta(minutes=30)
-        prev_sig = _board_sig(ev)
-        while t < end:
-            se = evaluate_moment(t, purpose, subject=subject, natal=natal_year,
+        # v1.3.2修正1：精確邊界巡邏——時辰界＋交節時刻逐點評估（含界前一分鐘舊局）
+        bmap = {}
+        b = _next_shichen_bound(cur)
+        while b < end:
+            bmap[b] = False
+            b = _next_shichen_bound(b + timedelta(minutes=1))
+        for p in _jieqi_moments(cur, end):
+            bmap[p] = True
+        bounds = sorted((p, jq) for p, jq in bmap.items() if cur < p < end)
+        seg_evals, prev_sig = [], _board_sig(ev)
+        for p, is_jq in bounds:
+            pre = evaluate_moment(p - timedelta(minutes=1), purpose, subject=subject,
+                                  natal=natal_year, time_mode=time_mode, longitude=longitude)
+            if _board_sig(pre) != prev_sig:
+                seg_evals.append(pre)
+                prev_sig = _board_sig(pre)
+            se = evaluate_moment(p, purpose, subject=subject, natal=natal_year,
                                  time_mode=time_mode, longitude=longitude)
-            sig = _board_sig(se)
-            if sig != prev_sig:
+            if is_jq or _board_sig(se) != prev_sig:
+                # 交節界強制留痕（引擎採日粒度換局時簽名可能不變，仍需證明有查）
+                if is_jq:
+                    se = dict(se)
+                    se["交節驗證"] = True
                 seg_evals.append(se)
-                prev_sig = sig
-            t += timedelta(minutes=30)
-        ev_end = evaluate_moment(end, purpose, subject=subject, natal=natal_year,
-                                  time_mode=time_mode, longitude=longitude)
-        if not seg_evals or _board_sig(seg_evals[-1]) != _board_sig(ev_end):
+                prev_sig = _board_sig(se)
+        # v1.3.2修正（半開區間）：終點以 end−1 分鐘評估，不含終點本身
+        ev_end = evaluate_moment(end - timedelta(minutes=1), purpose, subject=subject,
+                                  natal=natal_year, time_mode=time_mode, longitude=longitude)
+        if _board_sig(ev_end) != prev_sig:
             seg_evals.append(ev_end)
         excluded, demoted, noted = (list(ev["排除命中"]), list(ev["降級命中"]),
                                      list(ev["另判記錄"]))
@@ -342,6 +409,7 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
     pri, con, rej = _classify(execable)
     pool = _sort(pri + con) if (pri or con) else _sort(rej)
     top = pool[0] if pool else None
+    top_tier = ("優先" if top in pri else "條件式") if (pri or con) else "備選（全數命中排除）"
     return {
         "timing_version": TIMING_VERSION,
         "mode": "compare_time_windows",
@@ -352,23 +420,26 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
         "no_ideal_window": not pri and not con,
         "優先候選": [_pub(c) for c in _sort(pri)],
         "條件式候選": [_pub(c) for c in _sort(con)],
-        "不建議候選": [{"時段": c["時段"], "排除命中": c["排除命中"]}
+        "不建議候選": [{"時段": c["時段"], "時刻": c["時刻"], "跨時辰": c["跨時辰"],
+                        "排除命中": c["排除命中"],
+                        "中間局評估": c["中間局評估"]}
                         for c in _sort(rej)],
         "超出可用時間": overflow,
         "平手組": _tie_groups(pool),
-        "建議": ({"時段": top["時段"], "四柱": top["四柱"],
-                 "理由": [f"層級={'優先' if top in pri else '條件式'}",
+        "建議": ({"時段": top["時段"], "四柱": top["四柱"], "層級": top_tier,
+                 "理由": [f"層級={top_tier}",
                           f"跨時辰 {'、'.join(top['跨時辰'])}",
                           f"逐段評估 {len(top['中間局評估']) + 1} 局"]} if top else None),
         "限制": ["無任意吉兇分數", "個人出生干支僅作參考，起局日干用時刻實際日柱",
-                 "時段依局變更邊界逐段實際排盤（30分鐘巡邏粒度）",
+                 "時段依精確邊界切割逐段實際排盤（時辰界＋交節精確時刻）",
+                 "長時間任務採半開區間 [起, 訖)，終點以前一分鐘評估",
                  "超出可用時間之窗不列入可執行推薦",
                  f"time_mode={time_mode}（clock 未經真太陽時校正）"],
     }
 
 
 def main():
-    ap = argparse.ArgumentParser(description="奇門多時辰擇時 v1.3.1")
+    ap = argparse.ArgumentParser(description="奇門多時辰擇時 v1.3.2")
     ap.add_argument("--purpose", required=True)
     ap.add_argument("--from", dest="date_from", required=True)
     ap.add_argument("--to", dest="date_to", required=True)

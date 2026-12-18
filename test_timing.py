@@ -245,8 +245,8 @@ check("無分數欄位", not any(k in ("分數", "score", "吉兇分")
 check("time_mode 預設 true_solar 標示", r4["time_mode"] == "true_solar")
 
 # ---- 17. v1.3.1 六項修正驗證 ----
-check("版本 1.3.1", select_timing("2026-12-19", "2026-12-19", "事業",
-      shichen=["午"])["timing_version"] == "1.3.1")
+check("版本 1.3.2", select_timing("2026-12-19", "2026-12-19", "事業",
+      shichen=["午"])["timing_version"] == "1.3.2")
 # 修正2：subject 不覆蓋用神分析日干
 ev_s = evaluate_moment(datetime(2026, 12, 20, 6), "事業", subject="甲子")
 day_gan = ev_s["_board"]["輸入"]["四柱"]["日柱"][0]
@@ -284,6 +284,38 @@ w0 = (cw_gpt["優先候選"] + cw_gpt["條件式候選"] + cw_gpt["不建議候�
 seg_zhi = [s["時辰"] for s in w0["中間局評估"]]
 check("09:30–13:30 不漏午時局", "午" in seg_zhi and "未" in seg_zhi)
 check("中間局含各自四柱", all(len(s["局"]) > 3 for s in w0["中間局評估"]))
+
+# ---- 18. v1.3.2 監督者補強四項 ----
+from zoneinfo import ZoneInfo
+check("版本 1.3.2（補強版）", cw_gpt["timing_version"] == "1.3.2")
+# 補強1：交節精確邊界——冬至 2025-12-21 23:03:05 前後各評一次
+cw_jq = compare_time_windows("2025-12-21 22:30", "2025-12-21 23:30", "事業",
+                             duration_minutes=60)
+wjq = (cw_jq["優先候選"] + cw_jq["條件式候選"] + cw_jq["不建議候選"])[0]
+seg_t = [s["時刻"] for s in wjq["中間局評估"]]
+check("交節精確時刻入巡邏（23:03）", any(t.endswith("23:03") for t in seg_t))
+# 補強2：跨午夜可用區間 [22,2]
+cw_md = compare_time_windows("2025-12-21 23:00", "2025-12-22 01:00", "事業",
+                             duration_minutes=120, available_hours=[[22, 2]])
+check("跨午夜窗 23:00–01:00 可執行", not cw_md["超出可用時間"])
+try:
+    compare_time_windows("2026-12-20 06:00", "2026-12-20 10:00", "事業",
+                         duration_minutes=120, available_hours=[])
+    check("空 available_hours 報錯", False)
+except ValueError:
+    check("空 available_hours 報錯", True)
+# 補強3：時區真正參與轉換
+te = datetime(2026, 12, 20, 9, 0, tzinfo=ZoneInfo("America/New_York")) \
+        .astimezone(ZoneInfo("Asia/Taipei")).replace(tzinfo=None)
+cw_tz = compare_time_windows("2026-12-20 09:00", "2026-12-20 10:00", "事業",
+                             duration_minutes=60, timezone="America/New_York")
+ctz = (cw_tz["優先候選"] + cw_tz["條件式候選"] + cw_tz["不建議候選"])[0]
+check("時區轉換至引擎基準時刻", ctz["時刻"] == te.strftime("%Y-%m-%d %H:%M"))
+# 補強4：半開區間 [09:00,11:00) 終點不落午時
+cw_ho = compare_time_windows("2026-12-20 09:00", "2026-12-20 11:00", "事業",
+                             duration_minutes=120)
+cho = (cw_ho["優先候選"] + cw_ho["條件式候選"] + cw_ho["不建議候選"])[0]
+check("半開區間終點前一分鐘評估（不含午時）", "午" not in cho["跨時辰"])
 
 print(f"\n擇時測試：通過 {PASS} / 失敗 {FAIL}")
 sys.exit(1 if FAIL else 0)
