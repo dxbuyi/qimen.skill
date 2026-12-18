@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from math import sin, cos, radians, floor
 from lunar_python import Solar
 
-ENGINE_VERSION = "1.2.0"
+ENGINE_VERSION = "1.2.1"
 ENGINE_SCHOOL = "時家轉盤奇門（拆補法）"
 DEFAULT_TZ = timezone(timedelta(hours=8))  # UTC+8
 DEFAULT_LONGITUDE = 121.5  # 台北經度，供真太陽時修正
@@ -601,8 +601,10 @@ def _locate_yongshen(result: dict, spec: tuple, subject_ganzhi: str,
 
 
 def analyze_yongshen(result: dict, purpose: str, subject_ganzhi: str = None,
-                     target_ganzhi: str = None, direction_palace: int = None) -> dict:
-    """v1.2.0 用神分析：取用→落宮→旺衰→主客生剋→支持／阻礙／矛盾。
+                     target_ganzhi: str = None, direction_palace: int = None,
+                     year_natal_ganzhi: str = None) -> dict:
+    """v1.2.1 用神分析：取用→落宮（天盤＋地盤）→旺衰→主客生剋→克應→
+    支持／阻礙／矛盾。日干（本人）、時干（事）、年命（先天）三者分離。
     不輸出任意吉兇分數。subject_ganzhi＝日柱（預設取盤面日柱）。"""
     if purpose not in YONGSHEN_TABLE:
         raise ValueError(f"未知事項 {purpose}，可用：{'、'.join(YONGSHEN_TABLE)}")
@@ -621,12 +623,21 @@ def analyze_yongshen(result: dict, purpose: str, subject_ganzhi: str = None,
         out["宮旺衰"] = get_palace_strength(loc["落宮"], month_branch)["旺衰"]
         if loc["類型"] == "天干":
             out["干旺衰"] = get_stem_strength(loc["名"], month_branch)["旺衰"]
+            # 用神地盤定位：同干在地盤之宮（另存，不覆蓋天盤落宮）
+            for gg in "123456789":
+                if palaces[gg]["地盤干"] == loc["名"]:
+                    out["地盤落宮"] = int(gg)
+                    out["地盤宮名"] = palaces[gg]["宮名"]
+                    break
         elif loc["類型"] == "八門":
             out["門旺衰"] = get_door_strength(loc["名"], month_branch)["旺衰"]
         elif loc["類型"] == "九星":
             out["星旺衰"] = get_star_strength(loc["名"], month_branch)["旺衰"]
         out["空亡"] = p["空亡"]
         out["本宮格局"] = [i["名稱"] for i in p["本宮格局"]]
+        # 十干克應納入用神分析
+        out["本宮克應"] = [{"天盤": k["天盤"], "地盤": k["地盤"], "格名": k["格名"],
+                            "性質": k["性質"]} for k in p["十干克應"]]
         return out
 
     subject_loc = enrich(_locate_yongshen(result, ("日干",), subject, target_ganzhi, direction_palace))
@@ -634,6 +645,38 @@ def analyze_yongshen(result: dict, purpose: str, subject_ganzhi: str = None,
              for s in table["主要"]]
     auxs = [enrich(_locate_yongshen(result, s, subject, target_ganzhi, direction_palace))
             for s in table["輔助"]]
+
+    # 三才分離：本人（日干）、事（時干）、先天年命各自定位
+    shi_loc = enrich(_locate_yongshen(result, ("時干",), subject, target_ganzhi, direction_palace))
+    natal_loc = {"類型": "年命", "名": "未提供年命", "落宮": None}
+    if year_natal_ganzhi:
+        natal_stem = _stem_after_dun(year_natal_ganzhi)
+        natal_loc = {"類型": "年命", "名": natal_stem, "落宮": None}
+        for g in "123456789":
+            if natal_stem in palaces[g]["天盤干"]:
+                natal_loc = enrich({"類型": "年命", "名": natal_stem,
+                                    "落宮": int(g), "宮名": palaces[g]["宮名"]})
+                break
+
+    # 感情軸：乙（女方）、庚（男方）、六合（媒合）直接關係
+    emotion = None
+    if purpose in ("感情", "認識新對象"):
+        loc_yi = enrich(_locate_yongshen(result, ("干", "乙"), subject))
+        loc_geng = enrich(_locate_yongshen(result, ("干", "庚"), subject))
+        loc_liu = enrich(_locate_yongshen(result, ("神", "六合"), subject))
+        emotion = {"乙(女方)": loc_yi, "庚(男方)": loc_geng,
+                   "六合(媒合)": loc_liu, "關係": []}
+        if loc_yi and loc_geng and loc_yi.get("落宮") and loc_geng.get("落宮"):
+            emotion["關係"].append({
+                "對": "乙vs庚",
+                "關係": _wuxing_relation(GONG_WUXING[loc_yi["落宮"]],
+                                         GONG_WUXING[loc_geng["落宮"]])})
+        for who, wl in (("乙", loc_yi), ("庚", loc_geng)):
+            if wl and wl.get("落宮") and loc_liu and loc_liu.get("落宮"):
+                emotion["關係"].append({
+                    "對": f"六合vs{who}",
+                    "關係": _wuxing_relation(GONG_WUXING[loc_liu["落宮"]],
+                                             GONG_WUXING[wl["落宮"]])})
 
     # 主客生剋：各主要用神宮 vs 日干宮
     keke = []
@@ -692,10 +735,12 @@ def analyze_yongshen(result: dict, purpose: str, subject_ganzhi: str = None,
             conflict.append(f"{k['用神']}生我然自身休囚或空亡，生力打折")
 
     return {
-        "analysis_version": "1.2.0",
+        "analysis_version": "1.2.1",
         "purpose": purpose,
         "rule_profile": "zenor_default",
         "用神": {"本人": subject_loc, "主要用神": mains, "輔助用神": auxs},
+        "三才": {"本人日干": subject_loc, "事時干": shi_loc, "年命": natal_loc},
+        "感情乙庚六合": emotion,
         "旺衰分析": {"月令基準": f"{gz['月柱']}月（節氣月支）",
                      "口徑": "旺相休囚死；土旺十八日未採",
                      "四函數": "get_palace_strength／get_stem_strength／get_door_strength／get_star_strength"},

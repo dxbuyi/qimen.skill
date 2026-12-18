@@ -31,17 +31,18 @@ GONG_DIR = {1: "北", 2: "西南", 3: "東", 4: "東南", 5: "中",
 
 def full_board(month_gz="戊子", day_gz="乙亥", time_gz="庚辰",
                sky=None, doors=None, stars=None, gods=None, kong=(),
-               patterns=None, board_patterns=None):
+               patterns=None, board_patterns=None, earth=None):
     sky = sky or {g: [] for g in range(1, 10)}
     doors = doors or {g: "休門" for g in range(1, 10)}
     stars = stars or {g: [] for g in range(1, 10)}
     gods = gods or {g: "值符" for g in range(1, 10)}
     patterns = patterns or {}
+    earth = earth or {g: "乙" for g in range(1, 10)}
     palaces = {}
     for g in range(1, 10):
         palaces[str(g)] = {
             "宮名": GONG_NAME[g], "方位": GONG_DIR[g],
-            "地盤干": "乙", "天盤干": list(sky.get(g, [])),
+            "地盤干": earth.get(g, "乙"), "天盤干": list(sky.get(g, [])),
             "九星": list(stars.get(g, [])), "八門": doors.get(g, "休門"),
             "八神": gods.get(g, ""), "空亡": g in kong,
             "本宮格局": list(patterns.get(g, [])), "十干克應": [],
@@ -190,7 +191,7 @@ for key in ("analysis_version", "purpose", "rule_profile", "用神", "旺衰分�
             "宮位生剋", "支持條件", "阻礙條件", "矛盾訊號", "全盤格局",
             "規則來源", "適用限制"):
     check(f"輸出欄位 {key}", key in a)
-check("版本 1.2.0", a["analysis_version"] == "1.2.0")
+check("版本 1.2.1", a["analysis_version"] == "1.2.1")
 check("rule_profile zenor_default", a["rule_profile"] == "zenor_default")
 check("無任意分數", "%" not in str(a) and "成功率" not in str(a))
 
@@ -205,6 +206,44 @@ for p in ("事業", "商業求財", "感情", "獨立深度創作"):
 # 出行擇方需方位宮
 a = analyze_yongshen(r, "出行擇方", direction_palace=9)
 check("出行擇方定位離九", a["用神"]["主要用神"][0]["落宮"] == 9)
+
+# ---- 11. v1.2.1 補完：克應納入、三才分離、年命、乙庚六合、地盤定位 ----
+# 十干克應納入用神：戊落坤二、地盤丙 → 本宮克應含青龍返首
+b = full_board(sky={2: ["戊"]}, earth={**{g: "乙" for g in range(1, 10)}, 2: "丙"})
+b["九宮"]["2"]["十干克應"] = [{"天盤": "戊", "地盤": "丙", "格名": "青龍返首",
+                                 "性質": "吉", "五行關係": "地生天"}]
+a = analyze_yongshen(b, "商業求財")
+wu = next(m for m in a["用神"]["主要用神"] if m and m["名"] == "戊")
+check("用神帶本宮克應", any(k["格名"] == "青龍返首" for k in wu["本宮克應"]))
+# 三才分離：日干乙落3、時干庚落7、年命乙巳→乙落3
+b = full_board(day_gz="乙亥", time_gz="庚辰", sky={3: ["乙"], 7: ["庚"]})
+a = analyze_yongshen(b, "事業", year_natal_ganzhi="乙巳")
+check("三才欄存在", "三才" in a)
+check("三才本人日干定位", a["三才"]["本人日干"]["落宮"] == 3)
+check("三才事時干分離", a["三才"]["事時干"]["落宮"] == 7 and a["三才"]["事時干"]["名"] == "庚")
+check("年命定位", a["三才"]["年命"]["落宮"] == 3)
+# 年命甲依年旬遁：甲子年→戊
+b = full_board(sky={3: ["乙"], 7: ["戊"]})
+a = analyze_yongshen(b, "事業", year_natal_ganzhi="甲子")
+check("年命甲遁戊定位", a["三才"]["年命"]["名"] == "戊" and a["三才"]["年命"]["落宮"] == 7)
+# 乙庚六合直接關係
+b = full_board(sky={3: ["乙"], 7: ["庚"]}, gods={**{g: "值符" for g in range(1, 10)}, 1: "六合"})
+a = analyze_yongshen(b, "感情")
+e = a["感情乙庚六合"]
+check("感情軸輸出", e is not None)
+check("乙vs庚關係（木受金克）", any(r["對"] == "乙vs庚" and r["關係"] == "克我"
+                                      for r in e["關係"]))
+check("六合vs乙關係（六合生乙＝我生）", any(r["對"] == "六合vs乙" and r["關係"] == "我生"
+                                              for r in e["關係"]))
+check("六合vs庚關係（金水相生）", any(r["對"] == "六合vs庚" for r in e["關係"]))
+# 用神地盤定位：戊天盤落2、地盤戊落5
+b = full_board(sky={2: ["戊"]}, earth={**{g: "乙" for g in range(1, 10)}, 5: "戊"})
+a = analyze_yongshen(b, "商業求財")
+wu = next(m for m in a["用神"]["主要用神"] if m and m["名"] == "戊")
+check("用神地盤落宮另存", wu["落宮"] == 2 and wu.get("地盤落宮") == 5)
+# 非感情用途不輸出感情軸
+a = analyze_yongshen(full_board(sky={3: ["乙"], 7: ["庚"]}), "事業")
+check("事業無感情軸", a["感情乙庚六合"] is None)
 
 print(f"\n用神分析測試：通過 {PASS} / 失敗 {FAIL}")
 sys.exit(1 if FAIL else 0)

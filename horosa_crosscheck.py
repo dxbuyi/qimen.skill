@@ -233,7 +233,11 @@ def compare_one(sid, dt):
 
 
 def main():
-    sid = init_session()
+    try:
+        sid = init_session()
+    except Exception as e:
+        print(f'SKIP: Horosa MCP 不可達（{e}），未進行交叉驗證（不計入通過數）')
+        sys.exit(2)
     base = datetime(2026, 1, 1, 0, 0, 0)
     total = int(sys.argv[1]) if len(sys.argv) > 1 else 100
     struct_full = palace_cells = compared = 0
@@ -255,7 +259,8 @@ def main():
         palace_cells += 9
         all_diffs.append((dt.strftime('%Y-%m-%d %H:%M'), r['diffs']))
     if compared == 0:
-        print('無可比對組'); sys.exit(1)
+        print('SKIP: 無可比對組（Horosa 未回應）')
+        sys.exit(2)
     print(f'比對組數: {compared}')
     print(f'結構層全對: {struct_full}/{compared} ({struct_full / compared * 100:.1f}%)')
     print(f'地盤逐宮一致: {tot["di"]}/{palace_cells} ({tot["di"] / palace_cells * 100:.1f}%)')
@@ -287,6 +292,8 @@ def main():
                     break
     else:
         print('✅ 無任何差異')
+    # 退出碼語意：0 全對；1 有差異（不掩蓋）；2 不可達已 SKIP
+    sys.exit(1 if any(d for _, d in all_diffs) else 0)
 
 
 if __name__ == '__main__':
