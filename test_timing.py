@@ -158,19 +158,28 @@ r_b = select_timing("2026-12-19", "2026-12-19", "事業")
 check("靜態用途存活數≥對外用途",
       len(r_w["優先候選"]) + len(r_w["條件式候選"]) >= len(r_b["優先候選"]))
 
-# ---- 12. 跨兩個以上時辰長時間任務 ----
+# ---- 12. 跨兩個以上時辰長時間任務（v1.3.1：逐段評估） ----
 cw = compare_time_windows("2026-12-20 06:00", "2026-12-20 18:00", "技術研發",
                            duration_minutes=180, time_mode="clock")
 check("長時間窗數＝4", cw["candidates_total"] == 4)
 all_windows = cw["優先候選"] + cw["條件式候選"]
 check("每窗跨≥2時辰", all(len(c["跨時辰"]) >= 2 for c in all_windows))
-check("跨時辰窗含終點評估", all("終點評估" in c for c in all_windows))
+check("每窗含中間局逐段評估", all("中間局評估" in c and len(c["中間局評估"]) >= 1
+      for c in all_windows))
+check("中評含時辰邊界局（午時出現在跨午窗）", any(
+      any(s["時辰"] == "午" for s in c["中間局評估"]) for c in all_windows
+      if "12:00" in c["時段"] or "09:00–12:00" in c["時段"]))
 check("time_mode 標示 clock", cw["time_mode"] == "clock"
       and any("clock" in s for s in cw["限制"]))
 cw_avail = compare_time_windows("2026-12-20 06:00", "2026-12-20 18:00", "技術研發",
                                  duration_minutes=180, available_hours=[[14, 18]])
-flagged = cw_avail["優先候選"] + cw_avail["條件式候選"] + cw_avail["不建議候選"]
-check("可用時間過濾生效", any(c.get("可行性") == "超出可用時間" for c in flagged))
+check("整段可用判定：15:00–18:00窗可執行",
+      any(c["時段"] == "2026-12-20 15:00–18:00"
+          for c in cw_avail["優先候選"] + cw_avail["條件式候選"]
+          + cw_avail["不建議候選"]))
+check("超出可用時間另列且不入推薦", len(cw_avail["超出可用時間"]) == 3
+      and all(c["時段"] != "2026-12-20 15:00–18:00"
+              for c in cw_avail["超出可用時間"]))
 
 # ---- 13. 條件全同→並列 ----
 c1 = evaluate_moment(datetime(2026, 12, 20, 6), "事業")
@@ -234,6 +243,47 @@ check("輸出含全部欄位", all(k in r4 for k in
 check("無分數欄位", not any(k in ("分數", "score", "吉兇分")
       for grp in ("優先候選", "條件式候選") for rec in r4[grp] for k in rec))
 check("time_mode 預設 true_solar 標示", r4["time_mode"] == "true_solar")
+
+# ---- 17. v1.3.1 六項修正驗證 ----
+check("版本 1.3.1", select_timing("2026-12-19", "2026-12-19", "事業",
+      shichen=["午"])["timing_version"] == "1.3.1")
+# 修正2：subject 不覆蓋用神分析日干
+ev_s = evaluate_moment(datetime(2026, 12, 20, 6), "事業", subject="甲子")
+day_gan = ev_s["_board"]["輸入"]["四柱"]["日柱"][0]
+check("分析視角用當下日干（非出生干）",
+      ev_s["_analysis"]["用神"]["本人"]["名"] == day_gan)
+check("出生干支另存參考", ev_s["出生干支參考"]["日柱"] == "甲子")
+# 修正3：三類互斥（有另判→條件式非優先）
+pri, con, rej = _classify([{"排除命中": [], "降級命中": [], "另判記錄": ["用神未定位"]}])
+check("有另判不入優先", not pri and len(con) == 1)
+r_mx = select_timing("2026-12-19", "2026-12-19", "事業")
+t_pri = {c["時刻"] for c in r_mx["優先候選"]}
+t_con = {c["時刻"] for c in r_mx["條件式候選"]}
+t_rej = {c["時刻"] for c in r_mx["不建議候選"]}
+check("三類時刻互斥", not (t_pri & t_con) and not (t_pri & t_rej) and not (t_con & t_rej))
+# 修正5：兇性克應參與阻礙計
+m_ji = main_stem("戊", 2, "坤二宮")
+m_xiong = main_stem("戊", 2, "坤二宮",
+                    keying=[{"天盤": "戊", "地盤": "壬", "格名": "青龍入天牢", "性質": "兇"}])
+k0 = _rank_key(synth_board(), synth_analysis([m_ji]), {"F2": [], "F3": [], "F5": []}, 0, dt_late)
+k1 = _rank_key(synth_board(), synth_analysis([m_xiong]), {"F2": [], "F3": [], "F5": []}, 0, dt_late)
+check("兇性克應使阻礙維變差", k1[3] > k0[3])
+# 修正6：duration 驗證
+for bad_d in (0, -60, 1.5):
+    try:
+        compare_time_windows("2026-12-20 06:00", "2026-12-20 18:00", "事業",
+                             duration_minutes=bad_d)
+        check(f"duration={bad_d} 報錯", False)
+    except ValueError:
+        check(f"duration={bad_d} 報錯", True)
+
+# 修正1：GPT 原例 09:30–13:30 創作，中間午時局必須實際評估
+cw_gpt = compare_time_windows("2026-12-20 09:30", "2026-12-20 13:30", "寫作編劇",
+                               duration_minutes=240, time_mode="clock")
+w0 = (cw_gpt["優先候選"] + cw_gpt["條件式候選"] + cw_gpt["不建議候選"])[0]
+seg_zhi = [s["時辰"] for s in w0["中間局評估"]]
+check("09:30–13:30 不漏午時局", "午" in seg_zhi and "未" in seg_zhi)
+check("中間局含各自四柱", all(len(s["局"]) > 3 for s in w0["中間局評估"]))
 
 print(f"\n擇時測試：通過 {PASS} / 失敗 {FAIL}")
 sys.exit(1 if FAIL else 0)

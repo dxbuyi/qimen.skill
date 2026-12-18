@@ -15,7 +15,7 @@ from qimen_spec_reference import (
     paipan, analyze_yongshen, get_stem_strength, LIUYI_JIXING,
 )
 
-TIMING_VERSION = "1.3.0"
+TIMING_VERSION = "1.3.1"
 
 SHICHEN_MID = {"子": 0, "丑": 2, "寅": 4, "卯": 6, "辰": 8, "巳": 10,
                "午": 12, "未": 14, "申": 16, "酉": 18, "戌": 20, "亥": 22}
@@ -96,6 +96,13 @@ def _rank_key(board: dict, analysis: dict, findings: dict, feasible: int,
     obstacles = set()
     for k in ("F2", "F3", "F5"):
         obstacles.update(findings[k])
+    # v1.3.1修正5：兇性十干克應參與阻礙計（同宮同格去重；吉兇並見入矛盾不重複計）
+    for m in mains:
+        for ky in m.get("本宮克應", []):
+            if ky.get("性質") == "兇":
+                obstacles.add((m["落宮"], ky["格名"]))
+            elif ky.get("性質") not in ("吉", None, ""):
+                obstacles.add((m["落宮"], ky["格名"], ky["性質"]))
 
     rel = "比和"
     for g in analysis["宮位生剋"]:
@@ -126,7 +133,8 @@ def evaluate_moment(dt: datetime, purpose: str, subject: str = None,
     if longitude is not None:
         kw["longitude"] = longitude
     board = paipan(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, **kw)
-    analysis = analyze_yongshen(board, purpose, subject_ganzhi=subject,
+    # v1.3.1修正2：用神分析以當下日干為視角，出生干支不覆蓋；natal 獨立入三才年命
+    analysis = analyze_yongshen(board, purpose, subject_ganzhi=None,
                                  year_natal_ganzhi=natal)
     findings = _yongshen_findings(board, analysis)
     policy = PURPOSE_POLICY[purpose]
@@ -166,16 +174,21 @@ def evaluate_moment(dt: datetime, purpose: str, subject: str = None,
                  "缺陷": sorted(set(m.get("本宮格局", []))),
                  "空亡": m.get("空亡", False)} for m in mains],
         "主客": rel,
+        "出生干支參考": {"日柱": subject, "年命": natal,
+                         "說明": "僅作個人參考，不覆蓋當下日干分析"},
         "排除命中": excluded, "降級命中": demoted, "另判記錄": noted,
         "_key": key, "_board": board, "_analysis": analysis,
     }
 
 
 def _classify(cands: list) -> dict:
-    """三類分流：優先（無排除無降級）／條件式（有降級或另判但無排除）／不建議（命中排除）。"""
-    pri = [c for c in cands if not c["排除命中"] and not c["降級命中"]]
+    """v1.3.1修正3：三類嚴格互斥。優先＝無排除無降級無另判；
+    條件式＝無排除但有降級或另判（含資訊不足）；不建議＝命中排除。"""
+    pri = [c for c in cands if not c["排除命中"] and not c["降級命中"]
+           and not c["另判記錄"]]
     con = [c for c in cands if not c["排除命中"] and (c["降級命中"] or c["另判記錄"])]
     rej = [c for c in cands if c["排除命中"]]
+    assert all(id(a) != id(b) for a in pri for b in con)
     return pri, con, rej
 
 
@@ -246,13 +259,31 @@ def select_timing(date_from: str, date_to: str, purpose: str,
     }
 
 
+def _board_sig(ev: dict) -> tuple:
+    b = ev["_board"]
+    return (b["輸入"]["四柱"]["日柱"], b["輸入"]["四柱"]["時柱"],
+            b["局數"], b["節氣"]["陰陽遁"])
+
+
+def _window_available(cur: datetime, end: datetime, available_hours: list) -> bool:
+    """v1.3.1修正4：整段時間須完整落在某個可用區間內，非只查起點。"""
+    return any(cur.hour >= hs and (end.hour, end.minute) <= (he, 0)
+               for hs, he in available_hours)
+
+
 def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
                          duration_minutes: int = 120, timezone: str = "Asia/Taipei",
                          longitude: float = 121.5, time_mode: str = "clock",
                          subject_birth_day: str = None, natal_year: str = None,
                          available_hours: list = None) -> dict:
-    """長時間任務時段比較：逐窗以起點時刻實際日柱起局；跨時辰時段標記並加評終點。
-    subject_birth_day／natal_year 僅作個人參考，絕不覆蓋起局日干。"""
+    """v1.3.1 長時間任務時段比較：
+    修正1＝時段依局變更邊界（時辰／午夜／交節／真太陽時界）切段，逐段實際排盤評估；
+    修正4＝可用時間須整段涵蓋；修正6＝duration 驗證。
+    超出可用時間的窗從可執行推薦移除，另列「超出可用時間」。"""
+    if not isinstance(duration_minutes, int) or duration_minutes <= 0:
+        raise ValueError("duration_minutes 必須為正整數分鐘")
+    if duration_minutes > 24 * 60:
+        raise ValueError("duration_minutes 上限 1440")
     t0 = datetime.strptime(start_datetime, "%Y-%m-%d %H:%M")
     t1 = datetime.strptime(end_datetime, "%Y-%m-%d %H:%M")
     if t1 <= t0:
@@ -267,26 +298,48 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
         span = _shichen_span(cur, end)
         feasible = 0
         if available_hours:
-            ok = any(hs <= cur.hour < he for hs, he in available_hours)
-            feasible = 0 if ok else 1
+            feasible = 0 if _window_available(cur, end, available_hours) else 1
+        # 修正1：逐段巡邏，局簽名（日柱＋時柱＋局數＋陰陽遁）一變即實際排盤評估
+        seg_evals, t = [], cur + timedelta(minutes=30)
+        prev_sig = _board_sig(ev)
+        while t < end:
+            se = evaluate_moment(t, purpose, subject=subject, natal=natal_year,
+                                 time_mode=time_mode, longitude=longitude)
+            sig = _board_sig(se)
+            if sig != prev_sig:
+                seg_evals.append(se)
+                prev_sig = sig
+            t += timedelta(minutes=30)
+        ev_end = evaluate_moment(end, purpose, subject=subject, natal=natal_year,
+                                  time_mode=time_mode, longitude=longitude)
+        if not seg_evals or _board_sig(seg_evals[-1]) != _board_sig(ev_end):
+            seg_evals.append(ev_end)
+        excluded, demoted, noted = (list(ev["排除命中"]), list(ev["降級命中"]),
+                                     list(ev["另判記錄"]))
+        for se in seg_evals:
+            tag = f"{se['時辰']}段"
+            excluded += [f"{tag}{x}" for x in se["排除命中"]]
+            demoted += [f"{tag}{x}" for x in se["降級命中"]]
+            noted += [f"{tag}{x}" for x in se["另判記錄"]]
+        extra = sum(len(se["排除命中"]) + len(se["降級命中"]) for se in seg_evals)
         rec = dict(ev)
         rec["時段"] = f"{cur:%Y-%m-%d %H:%M}–{end:%H:%M}"
         rec["跨時辰"] = span
-        rec["終點日柱"] = end.strftime("%Y-%m-%d %H:%M")
-        rec["可行性"] = "符合可用時間" if feasible == 0 else "超出可用時間"
-        rec["_key"] = (feasible,) + ev["_key"][1:]
-        if len(span) > 1:
-            ev_end = evaluate_moment(end, purpose, subject=subject, natal=natal_year,
-                                      time_mode=time_mode, longitude=longitude)
-            rec["終點評估"] = {"時刻": ev_end["時刻"], "時辰": ev_end["時辰"],
-                              "排除命中": ev_end["排除命中"], "降級命中": ev_end["降級命中"]}
-            if ev_end["排除命中"]:
-                rec["排除命中"] = rec["排除命中"] + \
-                    [f"終點{x}" for x in ev_end["排除命中"]]
+        rec["中間局評估"] = [{"時刻": se["時刻"], "時辰": se["時辰"], "局": se["局"],
+                             "排除命中": se["排除命中"], "降級命中": se["降級命中"],
+                             "另判記錄": se["另判記錄"]} for se in seg_evals]
+        rec["排除命中"], rec["降級命中"], rec["另判記錄"] = excluded, demoted, noted
+        rec["可行性"] = "整段可用" if feasible == 0 else "超出可用時間"
+        rec["_feasible"] = feasible
+        rec["_key"] = (feasible, ev["_key"][1], ev["_key"][2],
+                       ev["_key"][3] + extra) + ev["_key"][4:7] + (cur,)
         windows.append(rec)
         cur = end
 
-    pri, con, rej = _classify(windows)
+    execable = [w for w in windows if w["_feasible"] == 0]
+    overflow = [{"時段": w["時段"], "原因": "未完整落在可用時間區間"}
+                for w in windows if w["_feasible"] == 1]
+    pri, con, rej = _classify(execable)
     pool = _sort(pri + con) if (pri or con) else _sort(rej)
     top = pool[0] if pool else None
     return {
@@ -301,17 +354,21 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
         "條件式候選": [_pub(c) for c in _sort(con)],
         "不建議候選": [{"時段": c["時段"], "排除命中": c["排除命中"]}
                         for c in _sort(rej)],
+        "超出可用時間": overflow,
         "平手組": _tie_groups(pool),
         "建議": ({"時段": top["時段"], "四柱": top["四柱"],
                  "理由": [f"層級={'優先' if top in pri else '條件式'}",
-                          f"跨時辰 {'、'.join(top['跨時辰'])}"]} if top else None),
+                          f"跨時辰 {'、'.join(top['跨時辰'])}",
+                          f"逐段評估 {len(top['中間局評估']) + 1} 局"]} if top else None),
         "限制": ["無任意吉兇分數", "個人出生干支僅作參考，起局日干用時刻實際日柱",
+                 "時段依局變更邊界逐段實際排盤（30分鐘巡邏粒度）",
+                 "超出可用時間之窗不列入可執行推薦",
                  f"time_mode={time_mode}（clock 未經真太陽時校正）"],
     }
 
 
 def main():
-    ap = argparse.ArgumentParser(description="奇門多時辰擇時 v1.3.0")
+    ap = argparse.ArgumentParser(description="奇門多時辰擇時 v1.3.1")
     ap.add_argument("--purpose", required=True)
     ap.add_argument("--from", dest="date_from", required=True)
     ap.add_argument("--to", dest="date_to", required=True)
