@@ -109,17 +109,17 @@ def test_structure_1080():
             # 九宮 1-9 必須齊全
             for g in range(1, 10):
                 gk = str(g)
-                if gk not in r["九宫"]:
+                if gk not in r["九宮"]:
                     ok = False
                     msg_parts.append(f"宮{g}缺失")
                 else:
-                    palace = r["九宫"][gk]
+                    palace = r["九宮"][gk]
                     for key in ["地盤干", "天盤干", "九星", "八門", "八神", "空亡"]:
                         if key not in palace:
                             ok = False
                             msg_parts.append(f"宮{g}缺 {key}")
             # 中五宮天盤干與九星必須為空（僅保留地盤）
-            if r["九宫"]["5"]["天盤干"] != [] or r["九宫"]["5"]["九星"] != []:
+            if r["九宮"]["5"]["天盤干"] != [] or r["九宮"]["5"]["九星"] != []:
                 ok = False
                 msg_parts.append("中五宮不得有天盤干/九星")
             # 引擎欄位
@@ -253,15 +253,15 @@ def test_tianqin_pan():
     # 2026-12-18 14:40，陰遁 4 局，時柱乙未
     r = paipan(2026, 12, 18, 14, 40, 0)
     # 天禽應出現在某宮（隨天芮轉動），且不在中五宮的九星中
-    tianqin_palaces = [g for g, v in r["九宫"].items() if "天禽" in v.get("九星", [])]
+    tianqin_palaces = [g for g, v in r["九宮"].items() if "天禽" in v.get("九星", [])]
     check(len(tianqin_palaces) >= 1, "天禽應出現在至少一個外宮", f"(宮位 {tianqin_palaces})")
     check("5" not in tianqin_palaces, "天禽不應在中五宮九星中（中五宮僅保留地盤）")
     # 中五宮天盤干與九星必須為空
-    check(r["九宫"]["5"]["天盤干"] == [], "中五宮天盤干應為空")
-    check(r["九宫"]["5"]["九星"] == [], "中五宮九星應為空")
+    check(r["九宮"]["5"]["天盤干"] == [], "中五宮天盤干應為空")
+    check(r["九宮"]["5"]["九星"] == [], "中五宮九星應為空")
     # 天芮與天禽應在同一宮（天禽隨天芮同步轉動）
     tianrui_palace = None
-    for g, v in r["九宫"].items():
+    for g, v in r["九宮"].items():
         if "天芮" in v.get("九星", []):
             tianrui_palace = g
     check(tianrui_palace in tianqin_palaces, "天禽應與天芮同宮", f"(天芮宮 {tianrui_palace}, 天禽宮 {tianqin_palaces})")
@@ -285,7 +285,7 @@ def test_jia_shi_fu_yin():
             time_gan = r["輸入"]["四柱"]["時柱"][0]
             if time_gan == "甲":
                 # 檢查是否有伏吟（天盤干包含地盤干）
-                for g, v in r["九宫"].items():
+                for g, v in r["九宮"].items():
                     if g == "5":
                         continue
                     tg = v.get("天盤干", [])

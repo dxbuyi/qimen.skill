@@ -186,7 +186,7 @@ def compare_one(sid, dt):
     h_xing = remap_grid(h.get('tianXing'))
     h_door = remap_grid(h.get('renPan'))
     h_god = remap_grid(h.get('shenPan'))
-    lp = loc['九宫']
+    lp = loc['九宮']
     ok = {'di': 0, 'tian': 0, 'xing': 0, 'door': 0, 'god': 0}
     for g in '123456789':
         p = lp[g]
