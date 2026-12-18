@@ -393,6 +393,7 @@ def compare_time_windows(start_datetime: str, end_datetime: str, purpose: str,
         rec["時段"] = f"{cur:%Y-%m-%d %H:%M}–{end:%H:%M}"
         rec["跨時辰"] = span
         rec["中間局評估"] = [{"時刻": se["時刻"], "時辰": se["時辰"], "局": se["局"],
+                             "交節驗證": se.get("交節驗證", False),
                              "排除命中": se["排除命中"], "降級命中": se["降級命中"],
                              "另判記錄": se["另判記錄"]} for se in seg_evals]
         rec["排除命中"], rec["降級命中"], rec["另判記錄"] = excluded, demoted, noted
