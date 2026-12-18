@@ -56,18 +56,18 @@ def test_yuan_classification():
     # 傳統符頭區間表：每個符頭主管 5 個日索引（與引擎 (day_idx // 5) % 3 為獨立來源）
     # 區間 -> 三元（傳統奇門符頭規則）
     FUTOU_BLOCKS = {
-        (0, 4): "上元",    # 甲子
-        (5, 9): "下元",    # 己巳
-        (10, 14): "下元",  # 甲戌
-        (15, 19): "上元",  # 己卯
-        (20, 24): "中元",  # 甲申
-        (25, 29): "中元",  # 己丑
-        (30, 34): "上元",  # 甲午
-        (35, 39): "下元",  # 己亥
-        (40, 44): "下元",  # 甲辰
-        (45, 49): "上元",  # 己酉
-        (50, 54): "中元",  # 甲寅
-        (55, 59): "中元",  # 己未
+        (0, 4): "\u4e0a\u5143",    # \u7532\u5b50\uff08\u4e0a\u5143\u7b26\u982d\uff09
+        (5, 9): "\u4e2d\u5143",    # \u5df1\u5df3\uff08\u4e2d\u5143\u7b26\u982d\uff09
+        (10, 14): "\u4e0b\u5143",  # \u7532\u620c\uff08\u4e0b\u5143\u7b26\u982d\uff09
+        (15, 19): "\u4e0a\u5143",  # \u5df1\u536f\uff08\u4e0a\u5143\u7b26\u982d\uff09
+        (20, 24): "\u4e2d\u5143",  # \u7532\u7533\uff08\u4e2d\u5143\u7b26\u982d\uff09
+        (25, 29): "\u4e0b\u5143",  # \u5df1\u4e11\uff08\u4e0b\u5143\u7b26\u982d\uff09
+        (30, 34): "\u4e0a\u5143",  # \u7532\u5348\uff08\u4e0a\u5143\u7b26\u982d\uff09
+        (35, 39): "\u4e2d\u5143",  # \u5df1\u4ea5\uff08\u4e2d\u5143\u7b26\u982d\uff09
+        (40, 44): "\u4e0b\u5143",  # \u7532\u8fb0\uff08\u4e0b\u5143\u7b26\u982d\uff09
+        (45, 49): "\u4e0a\u5143",  # \u5df1\u9149\uff08\u4e0a\u5143\u7b26\u982d\uff09
+        (50, 54): "\u4e2d\u5143",  # \u7532\u5bc5\uff08\u4e2d\u5143\u7b26\u982d\uff09
+        (55, 59): "\u4e0b\u5143",  # \u5df1\u672a\uff08\u4e0b\u5143\u7b26\u982d\uff09
     }
     base = datetime(2024, 1, 1, 12, 0, 0)
     for i in range(60):
@@ -322,48 +322,34 @@ def test_horosa_comparison():
     import urllib.request
     import urllib.error
 
-    # 嘗試本地 Horosa MCP
-    endpoints = [
-        "http://127.0.0.1:8765/mcp",
-        "https://zenor-horosa.arkvillages.com/mcp",
-    ]
-    available = False
-    for ep in endpoints:
-        try:
-            req = urllib.request.Request(
-                ep,
-                data=json.dumps({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {"protocolVersion": "2024-11-05", "capabilities": {}}
-                }).encode(),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                if resp.status == 200:
-                    available = True
-                    break
-        except Exception:
-            continue
-
-    RESULTS["horosa"]["available"] = available
-    if not available:
-        print("  Horosa 不可達（DNS 傳播中或本地未啟動），跳過逐宮比對，標記為 SKIP（不計入通過數）。")
-        RESULTS["horosa"]["details"].append("SKIP: Horosa MCP 不可達，未進行交叉驗證（不計入通過數）")
+    # 真實逐實比對：經 horosa_crosscheck 採用 MCP 握手 + 逐實兩層比對
+    try:
+        import horosa_crosscheck as hc
+        sid = hc.init_session()
+    except Exception as e:
+        RESULTS["horosa"]["available"] = False
+        RESULTS["horosa"]["details"].append(f"SKIP: Horosa MCP 不可達（{e}），未進行交叉驗證（不計入通過數）")
+        print("  Horosa MCP 不可達，跳過逐實比對（不計入通過數）")
         return
 
-    # 若可達，進行 100 組逐宮比對（實際比對需 Horosa MCP 工具介面確認後完成）
+    RESULTS["horosa"]["available"] = True
     base = datetime(2026, 1, 1, 0, 0, 0)
-    compared = 0
-    for i in range(100):
-        dt = base + timedelta(days=i, hours=(i % 24))
-        r_local = paipan(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second,
-                         use_true_solar=False)  # Horosa 可能不用真太陽時，先關閉
-        compared += 1
-    RESULTS["horosa"]["passed"] = compared
-    print(f"  Horosa 可達，已準備 {compared} 組比對資料（實際逐宮比對需 Horosa MCP 工具介面確認後完成，不計入結構測試通過數）")
+    n = 30
+    for i in range(n):
+        dt = base + timedelta(days=i * 3, hours=(i * 5) % 24, minutes=(i * 17) % 60)
+        try:
+            r = hc.compare_one(sid, dt)
+        except Exception as e:
+            RESULTS["horosa"]["failed"] += 1
+            RESULTS["horosa"]["details"].append(f"FAIL: {dt} 比對異常 {e}")
+            continue
+        if not r["diffs"]:
+            RESULTS["horosa"]["passed"] += 1
+        else:
+            RESULTS["horosa"]["failed"] += 1
+            for d in r["diffs"][:5]:
+                RESULTS["horosa"]["details"].append(f"FAIL: {dt:%Y-%m-%d %H:%M} {d[0]} Horosa={d[1]} 本地={d[2]}")
+    print(f"  Horosa 逐實比對：{RESULTS['horosa']['passed']}/{n} 組全實（失敗 {RESULTS['horosa']['failed']} 組）")
 
 
 # ============================================================
@@ -389,7 +375,7 @@ if __name__ == "__main__":
     print(f"結構測試：通過 {s['passed']} / 失敗 {s['failed']}")
     h = RESULTS["horosa"]
     if h["available"]:
-        print(f"Horosa 交叉驗證：可達，{h['passed']} 組準備比對（實際比對需工具介面確認）")
+        print(f"Horosa 交叉驗證：可達，真實逐實比對全實 {h['passed']} 組 / 失敗 {h['failed']} 組")
     else:
         print(f"Horosa 交叉驗證：❌ 不可達（DNS 傳播中），未完成交叉驗證")
     yd = RESULTS["yuan_differences"]
@@ -410,4 +396,4 @@ if __name__ == "__main__":
             print("  " + d)
 
     # 結構測試若有失敗，退出碼非 0
-    sys.exit(1 if s["failed"] > 0 else 0)
+    sys.exit(1 if (s["failed"] > 0 or h["failed"] > 0) else 0)
