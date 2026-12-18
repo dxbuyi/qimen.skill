@@ -52,8 +52,10 @@ def names_of(res):
     return [i["名稱"] for i in analyze_geju(res)["全盤"]]
 
 
-# ---- 1. 六儀擊刑固定映射：六組全驗 ----
-for yi, gong in LIUYI_JIXING.items():
+# ---- 1. 六儀擊刑：獨立預期表（不引用引擎常數作預期）----
+JIXING_EXPECT = {"戊": 3, "己": 2, "庚": 8, "辛": 9, "壬": 4, "癸": 4}
+check("擊刑表與古籍一致", LIUYI_JIXING == JIXING_EXPECT)
+for yi, gong in JIXING_EXPECT.items():
     b = make_board("甲子", "甲子", True, 1, "戊",
                    {g: "乙" for g in range(1, 10)},
                    {gong: [yi]}, {g: "休門" for g in range(1, 10)})
@@ -140,6 +142,18 @@ b = make_board("甲子", "甲子", True, 1, "戊",
                {g: "休門" for g in range(1, 10)})
 check("天盤丙入墓乾六", "天盤干入墓" in items_of(b, "6"))
 check("入墓不與時干入墓混", "時干入墓" not in names_of(b))
+# 三奇入墓（乙坤丙乾丁艮）與五行墓庫獨立：丁落艮八＝三奇入墓、非五行墓庫
+b = make_board("甲子", "甲子", True, 1, "戊",
+               {g: "乙" for g in range(1, 10)}, {8: ["丁"]},
+               {g: "休門" for g in range(1, 10)})
+check("丁落艮八＝三奇入墓", "三奇入墓" in items_of(b, "8"))
+check("丁落艮八非五行墓庫", "天盤干入墓" not in items_of(b, "8"))
+# 丁落乾六＝五行墓庫、非三奇入墓
+b = make_board("甲子", "甲子", True, 1, "戊",
+               {g: "乙" for g in range(1, 10)}, {6: ["丁"]},
+               {g: "休門" for g in range(1, 10)})
+check("丁落乾六＝五行墓庫", "天盤干入墓" in items_of(b, "6"))
+check("丁落乾六非三奇入墓", "三奇入墓" not in items_of(b, "6"))
 
 # ---- 7. 伏吟／反吟（星與門獨立）----
 # 伏吟盤：天盤干＝地盤干、門回本宮
@@ -179,6 +193,21 @@ b = make_board("甲子", "甲子", True, 1, "戊",
 ke = analyze_geju(b)["逐宮"]["2"]["十干克應"][0]
 check("丙加戊＝飛鳥跌穴（反向不同格）", ke["格名"] == "飛鳥跌穴")
 check("81格表完整", len({(g, e) for g in QILIU_ORDER for e in QILIU_ORDER}) == 81)
+
+# ---- 8b. GEJU_TEN_STEMS 資料表直驗：81 格全非空＋古籍格名抽點 ----
+from qimen_spec_reference import GEJU_TEN_STEMS
+check("GEJU表81格全非空", len(GEJU_TEN_STEMS) == 81 and all(v for v in GEJU_TEN_STEMS.values()))
+GEJU_SPOT = {
+    ("戊", "戊"): "伏吟", ("戊", "丙"): "青龍返首", ("丙", "戊"): "飛鳥跌穴",
+    ("庚", "丙"): "太白入熒", ("丙", "庚"): "熒入太白", ("丁", "癸"): "朱雀投江",
+    ("癸", "丁"): "螣蛇夭矯", ("乙", "辛"): "青龍逃走", ("辛", "乙"): "白虎猖狂",
+    ("庚", "庚"): "太白同宮", ("己", "庚"): "刑格", ("庚", "己"): "刑格",
+    ("庚", "癸"): "大格", ("辛", "丁"): "獄神得奇", ("丁", "戊"): "青龍轉光",
+    ("乙", "丙"): "奇儀順生",
+}
+for (t, d), name in GEJU_SPOT.items():
+    check(f"格名 {t}加{d}={name}", GEJU_TEN_STEMS.get((t, d)) == name,
+          f"got {GEJU_TEN_STEMS.get((t, d))}")
 
 # ---- 9. 三奇配吉門 ----
 b = make_board("甲子", "甲子", True, 1, "戊",

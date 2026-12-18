@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from math import sin, cos, radians, floor
 from lunar_python import Solar
 
-ENGINE_VERSION = "1.1.1"
+ENGINE_VERSION = "1.1.2"
 ENGINE_SCHOOL = "時家轉盤奇門（拆補法）"
 DEFAULT_TZ = timezone(timedelta(hours=8))  # UTC+8
 DEFAULT_LONGITUDE = 121.5  # 台北經度，供真太陽時修正
@@ -266,6 +266,10 @@ OPPOSITE_GONG = {1: 9, 9: 1, 2: 8, 8: 2, 3: 7, 7: 3, 4: 6, 6: 4}
 STEM_TOMB_GONG = {"丙": 6, "丁": 6, "甲": 2, "乙": 2,
                   "庚": 8, "辛": 8, "壬": 4, "癸": 4}
 
+# 三奇入墓（奇門古籍主流單干墓：乙墓未坤二、丙墓戌乾六、丁墓丑艮八，陰生陰死派）
+# 與上方五行墓庫（陽生陽死，丁墓戌）為不同判斷，兩並存、各自標名
+SANQI_TOMB_GONG = {"乙": 2, "丙": 6, "丁": 8}
+
 # 五不遇時：剋日干之同氣干加臨時干
 WU_BU_YU_SHI = {"甲": "庚", "乙": "辛", "丙": "壬", "丁": "癸", "戊": "甲",
                 "己": "乙", "庚": "丙", "辛": "丁", "壬": "戊", "癸": "己"}
@@ -398,6 +402,11 @@ def analyze_geju(result: dict) -> dict:
             if STEM_TOMB_GONG.get(ts) == gong:
                 items.append({"名稱": "天盤干入墓", "性質": "兇",
                              "細節": f"天盤{ts}落{p['宮名']}（五行墓庫）"})
+        # 三奇入墓（古籍主流單干墓：乙坤、丙乾、丁艮；與五行墓庫並存別注）
+        for ts in p["天盤干"]:
+            if SANQI_TOMB_GONG.get(ts) == gong:
+                items.append({"名稱": "三奇入墓", "性質": "兇",
+                             "細節": f"天盤{ts}落{p['宮名']}（三奇入墓：乙坤丙乾丁艮）"})
         # 三奇配吉門
         if gong != 5:
             for ts in p["天盤干"]:
