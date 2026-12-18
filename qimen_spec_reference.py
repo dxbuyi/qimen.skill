@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from math import sin, cos, radians, floor
 from lunar_python import Solar
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"
 ENGINE_SCHOOL = "時家轉盤奇門（拆補法）"
 DEFAULT_TZ = timezone(timedelta(hours=8))  # UTC+8
 DEFAULT_LONGITUDE = 121.5  # 台北經度，供真太陽時修正
