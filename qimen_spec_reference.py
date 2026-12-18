@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from math import sin, cos, radians, floor
 from lunar_python import Solar
 
-ENGINE_VERSION = "1.1.2"
+ENGINE_VERSION = "1.2.0"
 ENGINE_SCHOOL = "時家轉盤奇門（拆補法）"
 DEFAULT_TZ = timezone(timedelta(hours=8))  # UTC+8
 DEFAULT_LONGITUDE = 121.5  # 台北經度，供真太陽時修正
@@ -437,6 +437,279 @@ def analyze_geju(result: dict) -> dict:
     return {"全盤": board_patterns, "逐宮": palace_geju}
 
 
+# ======================== v1.2.0 用神分析（rule_profile: zenor_default） ========================
+
+STAR_WUXING = {"天蓬": "水", "天芮": "土", "天衝": "木", "天輔": "木", "天禽": "土",
+               "天心": "金", "天柱": "金", "天任": "土", "天英": "火"}
+
+MONTH_WUXING = {"子": "水", "丑": "土", "寅": "木", "卯": "木", "辰": "土",
+                "巳": "火", "午": "火", "未": "土", "申": "金", "酉": "金",
+                "戌": "土", "亥": "水"}
+
+# 六甲旬首遁儀（甲子戊、甲戌己、甲申庚、甲午辛、甲辰壬、甲寅癸）
+XUN_YI = ["戊", "己", "庚", "辛", "壬", "癸"]
+
+# 取用表：依 GPT 監督規格（通用＋旨歸卷八財用＋元靈經卷十感情；
+# 創作／影像／研發／發布／深創／新認識＝澤諾現代應用規則，與古籍規則分開標源）
+YONGSHEN_TABLE = {
+    "事業": {"主要": [("門", "開門"), ("日干",)], "輔助": [("值符",), ("時干",)],
+             "源": "古籍（開門主事業）"},
+    "創業": {"主要": [("門", "開門"), ("門", "生門")], "輔助": [("干", "戊"), ("日干",), ("值使",)],
+             "源": "古籍＋旨歸卷八（戊為財主）"},
+    "商業求財": {"主要": [("門", "生門"), ("干", "戊")], "輔助": [("日干",), ("門", "開門")],
+                 "源": "《奇門旨歸》卷八"},
+    "貴人": {"主要": [("門", "休門"), ("值符",)], "輔助": [("門", "生門"), ("星", "天輔"), ("神", "太陰")],
+             "源": "古籍（貴人兼看休生門與日干，非只看值符）"},
+    "商業合作": {"主要": [("神", "六合"), ("日干",)], "輔助": [("時干",), ("門", "開門"), ("門", "生門")],
+                 "源": "古籍"},
+    "感情": {"主要": [("干", "乙"), ("干", "庚")], "輔助": [("神", "六合"), ("日干",)],
+             "源": "《奇門遁甲元靈經》卷十（乙＝女方、庚＝男方，不因問事者性別對調）"},
+    "認識新對象": {"主要": [("神", "六合"), ("日干",), ("對象",)], "輔助": [("門", "休門"), ("門", "景門")],
+                   "源": "澤諾現代應用規則"},
+    "寫作編劇": {"主要": [("星", "天輔"), ("門", "景門")], "輔助": [("干", "丁"), ("門", "杜門")],
+                 "源": "澤諾現代應用規則"},
+    "獨立深度創作": {"主要": [("門", "杜門"), ("星", "天輔")], "輔助": [("神", "太陰"), ("神", "九地")],
+                     "源": "澤諾現代應用規則"},
+    "影像製作": {"主要": [("門", "景門"), ("日干",)], "輔助": [("星", "天輔"), ("干", "丁"), ("值使",)],
+                 "源": "澤諾現代應用規則"},
+    "技術研發": {"主要": [("星", "天心"), ("門", "杜門")], "輔助": [("星", "天輔"), ("日干",)],
+                 "源": "澤諾現代應用規則"},
+    "作品發布": {"主要": [("門", "景門"), ("門", "開門")], "輔助": [("神", "九天"), ("值使",)],
+                 "源": "澤諾現代應用規則"},
+    "出行擇方": {"主要": [("目的宮",)], "輔助": [("日干",), ("時干",)],
+                 "源": "古籍（以目的方位宮為用）"},
+}
+
+# 感情子類別（GPT 規格：認識新對象／評估交往對象／既有伴侶／婚姻分列）
+EMOTION_SUBCATEGORIES = ("認識新對象", "評估交往對象", "既有伴侶", "婚姻")
+
+
+def xun_of(ganzhi: str) -> tuple:
+    """任意干支所屬旬首與遁儀（日干甲依日旬、時干甲依時旬、年命甲依年旬）。"""
+    idx = ganzhi_index(ganzhi[0], ganzhi[1])
+    n = idx // 10
+    branch = BRANCHES[(12 - 2 * n) % 12]
+    return f"甲{branch}", XUN_YI[n]
+
+
+def _stem_after_dun(ganzhi: str) -> str:
+    """柱干遇甲遁入本旬六儀，其餘原干。"""
+    return xun_of(ganzhi)[1] if ganzhi[0] == "甲" else ganzhi[0]
+
+
+def _strength(wuxing: str, month_branch: str) -> dict:
+    """月令旺衰：同旺、月生相、生月休、克月囚、月克死（節氣月支基準）。"""
+    m = MONTH_WUXING[month_branch]
+    if wuxing == m:
+        r = "旺"
+    elif WUXING_SHENG.get(m) == wuxing:
+        r = "相"
+    elif WUXING_SHENG.get(wuxing) == m:
+        r = "休"
+    elif WUXING_KE.get(wuxing) == m:
+        r = "囚"
+    else:
+        r = "死"
+    return {"五行": wuxing, "月令": month_branch + m, "旺衰": r}
+
+
+def get_palace_strength(palace: int, month_branch: str) -> dict:
+    d = _strength(GONG_WUXING[palace], month_branch)
+    d.update({"類型": "宮位", "規則來源": "月令五行旺相休囚死（土旺十八日口徑未採）"})
+    return d
+
+
+def get_stem_strength(stem: str, month_branch: str) -> dict:
+    d = _strength(GAN_WUXING[stem], month_branch)
+    d.update({"類型": "天干", "規則來源": "月令五行旺相休囚死"})
+    return d
+
+
+def get_door_strength(door: str, month_branch: str) -> dict:
+    d = _strength(DOOR_WUXING[door], month_branch)
+    d.update({"類型": "八門", "規則來源": "月令五行旺相休囚死"})
+    return d
+
+
+def get_star_strength(star: str, month_branch: str) -> dict:
+    d = _strength(STAR_WUXING[star], month_branch)
+    d.update({"類型": "九星", "規則來源": "月令五行旺相休囚死（《遁甲演義》卷三別有口徑，未混用）"})
+    return d
+
+
+def _wuxing_relation(a: str, b: str) -> str:
+    if a == b:
+        return "比和"
+    if WUXING_SHENG.get(a) == b:
+        return "我生"
+    if WUXING_KE.get(a) == b:
+        return "我克"
+    if WUXING_SHENG.get(b) == a:
+        return "生我"
+    return "克我"
+
+
+def _locate_yongshen(result: dict, spec: tuple, subject_ganzhi: str,
+                     target_ganzhi: str = None, direction_palace: int = None):
+    """解析用神落宮。回傳 (描述dict or None)。甲干一律先遁本旬六儀再查天盤。"""
+    kind, *rest = spec
+    name = rest[0] if rest else None
+    palaces = result["九宮"]
+    if kind == "日干":
+        stem = _stem_after_dun(subject_ganzhi)
+    elif kind == "時干":
+        stem = _stem_after_dun(result["輸入"]["四柱"]["時柱"])
+    elif kind == "對象":
+        if not target_ganzhi:
+            return {"類型": kind, "名": "對象（未提供年命）", "落宮": None}
+        stem = _stem_after_dun(target_ganzhi)
+    elif kind == "干":
+        stem = name
+    else:
+        stem = None
+    if stem:
+        for g in "123456789":
+            if stem in palaces[g]["天盤干"]:
+                return {"類型": "天干", "名": stem, "落宮": int(g), "宮名": palaces[g]["宮名"]}
+        return {"類型": "天干", "名": stem, "落宮": None}
+    if kind == "門":
+        for g in "123456789":
+            if palaces[g]["八門"] == name:
+                return {"類型": "八門", "名": name, "落宮": int(g), "宮名": palaces[g]["宮名"]}
+    elif kind == "星":
+        for g in "123456789":
+            if name in palaces[g]["九星"]:
+                return {"類型": "九星", "名": name, "落宮": int(g), "宮名": palaces[g]["宮名"]}
+    elif kind == "神":
+        for g in "123456789":
+            if palaces[g]["八神"] == name:
+                return {"類型": "八神", "名": name, "落宮": int(g), "宮名": palaces[g]["宮名"]}
+    elif kind == "值符":
+        zf = result["值符"]
+        return {"類型": "值符", "名": zf["星"], "落宮": zf["最終落宮"],
+                "宮名": palaces[str(zf["最終落宮"])]["宮名"]}
+    elif kind == "值使":
+        zs = result["值使"]
+        return {"類型": "值使", "名": zs["門"], "落宮": zs["最終落宮"],
+                "宮名": palaces[str(zs["最終落宮"])]["宮名"]}
+    elif kind == "目的宮":
+        if direction_palace:
+            return {"類型": "目的宮", "名": palaces[str(direction_palace)]["方位"],
+                    "落宮": direction_palace, "宮名": palaces[str(direction_palace)]["宮名"]}
+        return {"類型": "目的宮", "名": "未提供方位", "落宮": None}
+    return None
+
+
+def analyze_yongshen(result: dict, purpose: str, subject_ganzhi: str = None,
+                     target_ganzhi: str = None, direction_palace: int = None) -> dict:
+    """v1.2.0 用神分析：取用→落宮→旺衰→主客生剋→支持／阻礙／矛盾。
+    不輸出任意吉兇分數。subject_ganzhi＝日柱（預設取盤面日柱）。"""
+    if purpose not in YONGSHEN_TABLE:
+        raise ValueError(f"未知事項 {purpose}，可用：{'、'.join(YONGSHEN_TABLE)}")
+    table = YONGSHEN_TABLE[purpose]
+    gz = result["輸入"]["四柱"]
+    subject = subject_ganzhi or gz["日柱"]
+    month_branch = gz["月柱"][1]
+    palaces = result["九宮"]
+
+    def enrich(loc):
+        if not loc or loc.get("落宮") is None:
+            return loc
+        g = str(loc["落宮"])
+        p = palaces[g]
+        out = dict(loc)
+        out["宮旺衰"] = get_palace_strength(loc["落宮"], month_branch)["旺衰"]
+        if loc["類型"] == "天干":
+            out["干旺衰"] = get_stem_strength(loc["名"], month_branch)["旺衰"]
+        elif loc["類型"] == "八門":
+            out["門旺衰"] = get_door_strength(loc["名"], month_branch)["旺衰"]
+        elif loc["類型"] == "九星":
+            out["星旺衰"] = get_star_strength(loc["名"], month_branch)["旺衰"]
+        out["空亡"] = p["空亡"]
+        out["本宮格局"] = [i["名稱"] for i in p["本宮格局"]]
+        return out
+
+    subject_loc = enrich(_locate_yongshen(result, ("日干",), subject, target_ganzhi, direction_palace))
+    mains = [enrich(_locate_yongshen(result, s, subject, target_ganzhi, direction_palace))
+             for s in table["主要"]]
+    auxs = [enrich(_locate_yongshen(result, s, subject, target_ganzhi, direction_palace))
+            for s in table["輔助"]]
+
+    # 主客生剋：各主要用神宮 vs 日干宮
+    keke = []
+    if subject_loc and subject_loc.get("落宮"):
+        day_el = GONG_WUXING[subject_loc["落宮"]]
+        for m in mains:
+            if m and m.get("落宮"):
+                rel = _wuxing_relation(day_el, GONG_WUXING[m["落宮"]])
+                keke.append({"用神": f"{m['名']}({GONG_WUXING[m['落宮']]})",
+                             "日干宮": f"{subject_loc['宮名']}({day_el})",
+                             "關係": rel,
+                             "同宮": m["落宮"] == subject_loc["落宮"],
+                             "判讀方向": {"生我": "得到支援、資源", "我生": "主動付出、消耗",
+                                          "克我": "壓力、限制", "我克": "主導、控制，但可能費力",
+                                          "比和": "協調、相容或競爭"}[rel]})
+
+    support, block, conflict = [], [], []
+    for m in mains + auxs:
+        if not m or m.get("落宮") is None:
+            continue
+        label = f"{m['名']}落{m['宮名']}"
+        wx_state = m.get("干旺衰") or m.get("門旺衰") or m.get("星旺衰") or m.get("宮旺衰")
+        if wx_state in ("旺", "相"):
+            support.append(f"{label}（{wx_state}）")
+        elif wx_state in ("休", "囚", "死"):
+            block.append(f"{label}（{wx_state}）")
+        if m["空亡"]:
+            block.append(f"{label}落空亡")
+        for pat in m["本宮格局"]:
+            entry = f"{label}見{pat}"
+            if any(i["性質"] == "吉" for i in palaces[str(m['落宮'])]["本宮格局"] if i["名稱"] == pat):
+                support.append(entry)
+            elif pat in ("門受制",) and m["名"] not in ("開門", "休門", "生門"):
+                pass
+            else:
+                block.append(entry)
+    board = result["格局"]["全盤"]
+    for b in board:
+        (support if b["性質"] == "吉" else block).append(f"全盤{b['名稱']}")
+    sup_names = {s.split("見")[-1] for s in support if "見" in s}
+    blk_names = {s.split("見")[-1] for s in block if "見" in s}
+    for n in sup_names & blk_names:
+        conflict.append(f"{n}吉兇並見，須合旺衰與用神主次另斷")
+    # 同宮吉兇格局並見
+    for m in mains:
+        if m and m.get("落宮") is not None:
+            pats = palaces[str(m["落宮"])]["本宮格局"]
+            if any(i["性質"] == "吉" for i in pats) and any(i["性質"] == "兇" for i in pats):
+                conflict.append(f"{m['名']}落{m['宮名']}吉兇格局並見："
+                                f"{'、'.join(i['名稱'] for i in pats)}")
+    # 生我不必然吉：用神生我但自身休囚／空亡 → 矛盾
+    for k in keke:
+        m = next((x for x in mains if x and x["名"] in k["用神"]), None)
+        if m and k["關係"] == "生我" and (m.get("空亡") or
+           (m.get("干旺衰") or m.get("門旺衰") or m.get("星旺衰")) in ("休", "囚", "死")):
+            conflict.append(f"{k['用神']}生我然自身休囚或空亡，生力打折")
+
+    return {
+        "analysis_version": "1.2.0",
+        "purpose": purpose,
+        "rule_profile": "zenor_default",
+        "用神": {"本人": subject_loc, "主要用神": mains, "輔助用神": auxs},
+        "旺衰分析": {"月令基準": f"{gz['月柱']}月（節氣月支）",
+                     "口徑": "旺相休囚死；土旺十八日未採",
+                     "四函數": "get_palace_strength／get_stem_strength／get_door_strength／get_star_strength"},
+        "宮位生剋": keke,
+        "支持條件": support,
+        "阻礙條件": block,
+        "矛盾訊號": conflict,
+        "全盤格局": board,
+        "規則來源": [table["源"], "取用表：GPT監督規格 2026-12-18"],
+        "適用限制": ["無任意吉兇分數", "現代應用規則（創作／影像／研發／發布／深創／新認識）待實際案例驗證",
+                   "感情乙庚不因問事者性別對調"],
+    }
+
+
 # ======================== 核心排盤 ========================
 
 def paipan(year: int, month: int, day: int,
@@ -709,17 +982,25 @@ if __name__ == "__main__":
     import json
     import sys
 
-    if len(sys.argv) >= 4:
-        year = int(sys.argv[1])
-        month = int(sys.argv[2])
-        day = int(sys.argv[3])
-        hour = int(sys.argv[4]) if len(sys.argv) >= 5 else 0
-        minute = int(sys.argv[5]) if len(sys.argv) >= 6 else 0
-        second = int(sys.argv[6]) if len(sys.argv) >= 7 else 0
+    argv = [a for a in sys.argv[1:] if not a.startswith("--purpose")]
+    purpose = None
+    if "--purpose" in sys.argv:
+        i = sys.argv.index("--purpose")
+        purpose = sys.argv[i + 1] if i + 1 < len(sys.argv) else None
+
+    if len(argv) >= 3:
+        year = int(argv[0])
+        month = int(argv[1])
+        day = int(argv[2])
+        hour = int(argv[3]) if len(argv) >= 4 else 0
+        minute = int(argv[4]) if len(argv) >= 5 else 0
+        second = int(argv[5]) if len(argv) >= 6 else 0
     else:
         now = datetime.now()
         year, month, day = now.year, now.month, now.day
         hour, minute, second = now.hour, now.minute, now.second
 
     r = paipan(year, month, day, hour, minute, second)
+    if purpose:
+        r["analysis"] = analyze_yongshen(r, purpose)
     print(json.dumps(r, ensure_ascii=False, indent=2))

@@ -40,6 +40,12 @@ python3 qimen_spec_reference.py 年 月 日 [时 [分 [秒]]]
 python3 qimen_paipan.py 年 月 日 [时 [分 [秒]]]
 ```
 
+加 `--purpose 事項`（事業／創業／商業求財／貴人／商業合作／感情／認識新對象／寫作編劇／獨立深度創作／影像製作／技術研發／作品發布／出行擇方）輸出 v1.2.0 用神分析（`analysis` 欄：取用、旺衰、主客生剋、支持／阻礙／矛盾，無任意分數）：
+
+```bash
+python3 qimen_spec_reference.py 2026 12 18 14 40 0 --purpose 事業
+```
+
 示例：
 - 指定时间：`python3 qimen_spec_reference.py 2026 12 18 14 40 0`
 - 当前时间：`python3 qimen_spec_reference.py`
