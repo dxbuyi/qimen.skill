@@ -26,8 +26,8 @@ jobs:
         run: python3 test_yongshen.py
       - name: Horosa crosscheck (exit 2 = unreachable, explicitly skipped; exit 1 = real diff, fails CI)
         run: |
-          python3 horosa_crosscheck.py 20
-          code=$?
+          code=0
+          python3 horosa_crosscheck.py 20 || code=$?
           if [ $code -eq 2 ]; then
             echo "::notice::Horosa unreachable - SKIPPED, not counted as pass"
             exit 0
